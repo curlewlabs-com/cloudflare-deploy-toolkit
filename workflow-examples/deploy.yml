@@ -172,8 +172,9 @@ jobs:
       # whose latest status is "success".
       #
       # Without an anchor there is nothing to check the serving version
-      # against (see the Deploy step), so a failed lookup, or no success
-      # among those 20, stops the run for a manual dispatch. Once the anchor
+      # against (see the Deploy step). A lookup that still fails after its
+      # retries stops the run for a rerun; no success among those 20 stops it
+      # for a manual dispatch. Once the anchor
       # is known, bias toward deploying: the later error paths fall through
       # to skip=false. An unnecessary deploy is cheap; a skipped deploy with
       # relevant changes is dangerous.
@@ -197,10 +198,25 @@ jobs:
           # on failure their stderr flows to the workflow log so the
           # operator can see WHY the run stopped or deployed
           # (auth/permission/network) instead of just the consequence.
-          if ! DEPLOYMENTS_TSV=$(gh api \
+          #
+          # A failed read now stops automatic staging, so a transient one
+          # (a timeout, a 5xx) gets a few spaced attempts first. The reads are
+          # GETs, safe to repeat.
+          gh_get() {
+            local attempt
+            for attempt in 1 2 3; do
+              if gh api "$@"; then
+                return 0
+              fi
+              [ "$attempt" -lt 3 ] && sleep $((attempt * 10))
+            done
+            return 1
+          }
+
+          if ! DEPLOYMENTS_TSV=$(gh_get \
               "/repos/${{ github.repository }}/deployments?environment=$ENV_NAME&per_page=20" \
               --jq '.[] | [.id, .sha] | @tsv'); then
-            echo "::error::Could not list deployments for $ENV_NAME, so there is no anchor to check the serving version against. Not deploying."
+            echo "::error::Could not list deployments for $ENV_NAME, so there is no anchor to check the serving version against. Not deploying; rerun this workflow once the GitHub API answers."
             exit 1
           fi
 
@@ -209,10 +225,10 @@ jobs:
             [ -z "$DEP_ID" ] && continue
             # An unreadable status could be the success that names the
             # anchor, and passing over it would pick an older one.
-            if ! STATE=$(gh api \
+            if ! STATE=$(gh_get \
                 "/repos/${{ github.repository }}/deployments/$DEP_ID/statuses?per_page=1" \
                 --jq '.[0].state // empty'); then
-              echo "::error::Could not read the status of deployment $DEP_ID for $ENV_NAME. Not deploying."
+              echo "::error::Could not read the status of deployment $DEP_ID for $ENV_NAME. Not deploying; rerun this workflow once the GitHub API answers."
               exit 1
             fi
             if [ "$STATE" = "success" ]; then
@@ -225,7 +241,7 @@ jobs:
           # success out of the newest 20 records, which is when a person
           # should be looking anyway.
           if [ -z "$LAST_SHA" ]; then
-            echo "::error::No successful deployment among the newest 20 records for $ENV_NAME, so there is no anchor to check the serving version against. Deploy with a manual workflow_dispatch; its success becomes the anchor."
+            echo "::error::No successful deployment among the newest 20 records for $ENV_NAME, so there is no anchor to check the serving version against. Find out what serves, then deploy staging with a manual workflow_dispatch from the default branch; its success becomes the anchor."
             exit 1
           fi
 
@@ -400,7 +416,10 @@ jobs:
         # version that names no commit is refused too: one uploaded before
         # DEPLOY_COMMIT_SHA was set, or deployed with a plain `wrangler deploy`
         # (a Worker's first deploy, a new Durable Object class). Each needs one
-        # manual dispatch before automatic deploys resume.
+        # manual dispatch of staging from a ref whose copy of this workflow
+        # sets DEPLOY_COMMIT_SHA (normally the default branch) before automatic
+        # deploys resume: a dispatch of an older ref can succeed and still
+        # upload a version that names no commit.
         run: |
           set -eu
           if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then

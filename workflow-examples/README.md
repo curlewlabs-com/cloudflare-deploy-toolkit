@@ -47,16 +47,20 @@ Specifically:
      uploads name their commit. The pipeline refuses before any mutation unless
      the serving version was uploaded from the anchor
      ([`../deploy-lib/README.md`](../deploy-lib/README.md#entry-point)), and
-     the change detector stops the run when it has no anchor to pass: a
-     deployments lookup that fails, or no success among the newest 20 records.
-     A stopped or refused run needs a person: find out what serves and why,
-     then deploy with a manual `workflow_dispatch`, which passes no expected
-     commit. Its success record becomes the next anchor and automatic staging
-     resumes from there. A serving version that names no commit is refused, so
-     the same manual dispatch is needed after adopting the check (versions
-     uploaded before `DEPLOY_COMMIT_SHA` was set name none) and after any
-     plain `wrangler deploy` outside the pipeline, such as a Worker's first
-     deploy or a new Durable Object class
+     the change detector stops the run when it has no anchor to pass. A
+     deployments lookup that still fails after a few spaced attempts stops it
+     until a rerun, since a valid anchor may well exist. No success among the
+     newest 20 records, or a refusal from the pipeline, needs a person: find
+     out what serves and why, then deploy `staging` with a manual
+     `workflow_dispatch`, which passes no expected commit. Dispatch it from a
+     ref whose copy of the workflow sets `DEPLOY_COMMIT_SHA`, normally the
+     default branch; a dispatch of an older ref can succeed and still upload a
+     version that names no commit. Its success record becomes the next anchor
+     and automatic staging resumes from there. A serving version that names no
+     commit is refused, so the same manual dispatch is needed after adopting
+     the check (versions uploaded before `DEPLOY_COMMIT_SHA` was set name none)
+     and after any plain `wrangler deploy` outside the pipeline, such as a
+     Worker's first deploy or a new Durable Object class
      ([`../README.md`](../README.md#limits)).
    - Replace the path globs with everything that should trigger a redeploy (your
      service directory, any shared i18n / config / lockfile that affects the
