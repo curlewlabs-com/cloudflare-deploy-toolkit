@@ -172,9 +172,9 @@ jobs:
       # whose latest status is "success".
       #
       # Without an anchor there is nothing to check the serving version
-      # against (see the Deploy step). A lookup that still fails after its
-      # retries stops the run for a rerun; no success among those 20 stops it
-      # for a manual dispatch. Once the anchor
+      # against (see the Deploy step). A failed lookup stops the run until a
+      # rerun or the next CI completion tries again; no success among those 20
+      # stops it for a manual dispatch. Once the anchor
       # is known, bias toward deploying: the later error paths fall through
       # to skip=false. An unnecessary deploy is cheap; a skipped deploy with
       # relevant changes is dangerous.
@@ -198,22 +198,7 @@ jobs:
           # on failure their stderr flows to the workflow log so the
           # operator can see WHY the run stopped or deployed
           # (auth/permission/network) instead of just the consequence.
-          #
-          # A failed read now stops automatic staging, so a transient one
-          # (a timeout, a 5xx) gets a few spaced attempts first. The reads are
-          # GETs, safe to repeat.
-          gh_get() {
-            local attempt
-            for attempt in 1 2 3; do
-              if gh api "$@"; then
-                return 0
-              fi
-              [ "$attempt" -lt 3 ] && sleep $((attempt * 10))
-            done
-            return 1
-          }
-
-          if ! DEPLOYMENTS_TSV=$(gh_get \
+          if ! DEPLOYMENTS_TSV=$(gh api \
               "/repos/${{ github.repository }}/deployments?environment=$ENV_NAME&per_page=20" \
               --jq '.[] | [.id, .sha] | @tsv'); then
             echo "::error::Could not list deployments for $ENV_NAME, so there is no anchor to check the serving version against. Not deploying; rerun this workflow once the GitHub API answers."
@@ -225,7 +210,7 @@ jobs:
             [ -z "$DEP_ID" ] && continue
             # An unreadable status could be the success that names the
             # anchor, and passing over it would pick an older one.
-            if ! STATE=$(gh_get \
+            if ! STATE=$(gh api \
                 "/repos/${{ github.repository }}/deployments/$DEP_ID/statuses?per_page=1" \
                 --jq '.[0].state // empty'); then
               echo "::error::Could not read the status of deployment $DEP_ID for $ENV_NAME. Not deploying; rerun this workflow once the GitHub API answers."
@@ -494,7 +479,10 @@ jobs:
       # exists to prevent - and the job goes red without saying why. If you need
       # that record closed, retry the POST below a few times and fail the job
       # if none land. A duplicate status POST is harmless - the record's state
-      # is its latest status - which is what makes the retry safe.
+      # is its latest status - which is what makes the retry safe. A record
+      # stranded at in_progress after a deploy that did promote also leaves the
+      # anchor on the previous success, so the next automatic deploy's serving
+      # check refuses and staging waits for a manual dispatch.
       #
       # auto_inactive=true retires nothing here: GitHub applies it to an
       # environment's earlier non-transient, non-production deployments, and
