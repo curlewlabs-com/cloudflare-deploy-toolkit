@@ -216,6 +216,15 @@ jobs:
             exit 0
           fi
 
+          # A record is not what serves. A dashboard rollback, or a deploy that
+          # promoted and then failed, leaves a version serving that the anchor
+          # does not name. The Deploy step hands the anchor to the pipeline,
+          # which refuses before any mutation unless the serving version was
+          # uploaded from this commit. Written before any path below can fall
+          # through to deploying, so every deploy that found an anchor is
+          # checked against it.
+          echo "anchor=$LAST_SHA" >> "$GITHUB_OUTPUT"
+
           # The deployment anchor can be outside the currently advertised
           # refs. Probe for it locally; if absent, fetch on demand. cat-file -e's
           # negative-path stderr ("Not a valid object name") is expected
@@ -370,10 +379,30 @@ jobs:
         # PREFLIGHT_CMD / MIGRATE_CMD / POSTFLIGHT_CMD hook commands,
         # then runs safe_deploy_pipeline.py "$@". See deploy-lib/README.md
         # for the API and an inlined wrapper example.
-        run: ./scripts/deploy-safe.sh "$DEPLOY_ENV" --sha "${DEPLOY_SHA::7}"
+        #
+        # An automatic deploy passes the change-detector's anchor as
+        # --expected-serving-sha, so it stops for a person instead of
+        # deploying over a serving version nobody compared against. A manual
+        # dispatch passes none: it is how an operator deploys over whatever
+        # serves, and its success record becomes the next anchor. That covers
+        # the first run after adopting this check too, since versions uploaded
+        # before DEPLOY_COMMIT_SHA was set name no commit and are refused.
+        run: |
+          set -eu
+          if [ -n "$ANCHOR_SHA" ]; then
+            ./scripts/deploy-safe.sh "$DEPLOY_ENV" --sha "${DEPLOY_SHA::7}" \
+              --expected-serving-sha "$ANCHOR_SHA"
+          else
+            ./scripts/deploy-safe.sh "$DEPLOY_ENV" --sha "${DEPLOY_SHA::7}"
+          fi
         env:
           DEPLOY_ENV: ${{ github.event.inputs.environment || 'staging' }}
           DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # Every upload's message names its commit, which is what a later
+          # automatic deploy's --expected-serving-sha matches.
+          DEPLOY_COMMIT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # Empty on a manual dispatch and when no successful record exists.
+          ANCHOR_SHA: ${{ steps.changes.outputs.anchor }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           # Keep this visible: upload-artifact skips hidden paths by default,
           # and failed deploys need the diagnostics bundle without extra flags.

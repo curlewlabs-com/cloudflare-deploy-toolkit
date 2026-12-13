@@ -33,11 +33,26 @@ Specifically:
    find the SHA of the most recent successful deployment record (the
    deployment-record steps further down the workflow create the records this
    query reads). It then `git diff`s against that SHA over a list of path globs.
-   This anchors deploys to "what's actually live on Cloudflare" - runs that
-   skipped via the change-detector, never reached deploy (CI failure, cancel),
-   or failed mid-deploy don't move the anchor. The Deployments REST API doesn't
-   filter by status, so the example walks the most recent 20 deployments
-   newest-first and takes the first whose latest status is `success`. To adapt:
+   This anchors deploys to the last deploy that succeeded - runs that skipped
+   via the change-detector, never reached deploy (CI failure, cancel), or failed
+   mid-deploy don't move the anchor. The Deployments REST API doesn't filter by
+   status, so the example walks the most recent 20 deployments newest-first and
+   takes the first whose latest status is `success`. To adapt:
+   - **Keep the serving check.** A deployment record is GitHub's account of a
+     run, not what Cloudflare serves. A dashboard rollback, or a deploy that
+     promoted and then failed, leaves a version serving that the anchor does
+     not name, and a diff against the anchor would then miss changes. So an
+     automatic deploy passes the anchor to the pipeline as
+     `--expected-serving-sha`, and every deploy sets `DEPLOY_COMMIT_SHA` so its
+     uploads name their commit. The pipeline refuses before any mutation unless
+     the serving version was uploaded from the anchor
+     ([`../deploy-lib/README.md`](../deploy-lib/README.md#entry-point)). A
+     refused run needs a person: find out what serves and why, then deploy with
+     a manual `workflow_dispatch`, which passes no expected commit. Its success
+     record becomes the next anchor and automatic staging resumes from there.
+     The same manual dispatch is needed once after adopting the check, because
+     versions uploaded before `DEPLOY_COMMIT_SHA` was set name no commit and are
+     refused.
    - Replace the path globs with everything that should trigger a redeploy (your
      service directory, any shared i18n / config / lockfile that affects the
      bundle, and the toolkit pin or submodule path). Include the toolkit path
