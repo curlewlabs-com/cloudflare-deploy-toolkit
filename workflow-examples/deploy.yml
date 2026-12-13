@@ -171,9 +171,12 @@ jobs:
       # the most recent 20 deployments newest-first and take the first
       # whose latest status is "success".
       #
-      # Bias toward deploying: every error path falls through to
-      # skip=false. An unnecessary deploy is cheap; a skipped deploy
-      # with relevant changes is dangerous.
+      # Without an anchor there is nothing to check the serving version
+      # against (see the Deploy step), so a failed lookup, or no success
+      # among those 20, stops the run for a manual dispatch. Once the anchor
+      # is known, bias toward deploying: the later error paths fall through
+      # to skip=false. An unnecessary deploy is cheap; a skipped deploy with
+      # relevant changes is dangerous.
       - name: Check for service changes
         if: github.event_name == 'workflow_run'
         id: changes
@@ -192,28 +195,38 @@ jobs:
           # Note: stderr is intentionally NOT suppressed on the gh api /
           # git fetch / git diff calls below. On success they're silent;
           # on failure their stderr flows to the workflow log so the
-          # operator can see WHY the bias-toward-deploying path fired
+          # operator can see WHY the run stopped or deployed
           # (auth/permission/network) instead of just the consequence.
-          DEPLOYMENTS_TSV=$(gh api \
-            "/repos/${{ github.repository }}/deployments?environment=$ENV_NAME&per_page=20" \
-            --jq '.[] | [.id, .sha] | @tsv') || DEPLOYMENTS_TSV=""
+          if ! DEPLOYMENTS_TSV=$(gh api \
+              "/repos/${{ github.repository }}/deployments?environment=$ENV_NAME&per_page=20" \
+              --jq '.[] | [.id, .sha] | @tsv'); then
+            echo "::error::Could not list deployments for $ENV_NAME, so there is no anchor to check the serving version against. Not deploying."
+            exit 1
+          fi
 
           LAST_SHA=""
           while IFS=$'\t' read -r DEP_ID DEP_SHA; do
             [ -z "$DEP_ID" ] && continue
-            STATE=$(gh api \
-              "/repos/${{ github.repository }}/deployments/$DEP_ID/statuses?per_page=1" \
-              --jq '.[0].state // empty') || STATE=""
+            # An unreadable status could be the success that names the
+            # anchor, and passing over it would pick an older one.
+            if ! STATE=$(gh api \
+                "/repos/${{ github.repository }}/deployments/$DEP_ID/statuses?per_page=1" \
+                --jq '.[0].state // empty'); then
+              echo "::error::Could not read the status of deployment $DEP_ID for $ENV_NAME. Not deploying."
+              exit 1
+            fi
             if [ "$STATE" = "success" ]; then
               LAST_SHA="$DEP_SHA"
               break
             fi
           done <<< "$DEPLOYMENTS_TSV"
 
+          # Also reached after enough refused or failed runs push the last
+          # success out of the newest 20 records, which is when a person
+          # should be looking anyway.
           if [ -z "$LAST_SHA" ]; then
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-            echo "No prior successful deployment for $ENV_NAME - deploying to be safe."
-            exit 0
+            echo "::error::No successful deployment among the newest 20 records for $ENV_NAME, so there is no anchor to check the serving version against. Deploy with a manual workflow_dispatch; its success becomes the anchor."
+            exit 1
           fi
 
           # A record is not what serves. A dashboard rollback, or a deploy that
@@ -221,8 +234,7 @@ jobs:
           # does not name. The Deploy step hands the anchor to the pipeline,
           # which refuses before any mutation unless the serving version was
           # uploaded from this commit. Written before any path below can fall
-          # through to deploying, so every deploy that found an anchor is
-          # checked against it.
+          # through to deploying, so every automatic deploy is checked.
           echo "anchor=$LAST_SHA" >> "$GITHUB_OUTPUT"
 
           # The deployment anchor can be outside the currently advertised
@@ -384,12 +396,14 @@ jobs:
         # --expected-serving-sha, so it stops for a person instead of
         # deploying over a serving version nobody compared against. A manual
         # dispatch passes none: it is how an operator deploys over whatever
-        # serves, and its success record becomes the next anchor. That covers
-        # the first run after adopting this check too, since versions uploaded
-        # before DEPLOY_COMMIT_SHA was set name no commit and are refused.
+        # serves, and its success record becomes the next anchor. A serving
+        # version that names no commit is refused too: one uploaded before
+        # DEPLOY_COMMIT_SHA was set, or deployed with a plain `wrangler deploy`
+        # (a Worker's first deploy, a new Durable Object class). Each needs one
+        # manual dispatch before automatic deploys resume.
         run: |
           set -eu
-          if [ -n "$ANCHOR_SHA" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
             ./scripts/deploy-safe.sh "$DEPLOY_ENV" --sha "${DEPLOY_SHA::7}" \
               --expected-serving-sha "$ANCHOR_SHA"
           else
@@ -401,7 +415,8 @@ jobs:
           # Every upload's message names its commit, which is what a later
           # automatic deploy's --expected-serving-sha matches.
           DEPLOY_COMMIT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-          # Empty on a manual dispatch and when no successful record exists.
+          # Set on every automatic deploy (the change detector stops the run
+          # without one); a manual dispatch has none.
           ANCHOR_SHA: ${{ steps.changes.outputs.anchor }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           # Keep this visible: upload-artifact skips hidden paths by default,

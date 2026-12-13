@@ -46,13 +46,18 @@ Specifically:
      `--expected-serving-sha`, and every deploy sets `DEPLOY_COMMIT_SHA` so its
      uploads name their commit. The pipeline refuses before any mutation unless
      the serving version was uploaded from the anchor
-     ([`../deploy-lib/README.md`](../deploy-lib/README.md#entry-point)). A
-     refused run needs a person: find out what serves and why, then deploy with
-     a manual `workflow_dispatch`, which passes no expected commit. Its success
-     record becomes the next anchor and automatic staging resumes from there.
-     The same manual dispatch is needed once after adopting the check, because
-     versions uploaded before `DEPLOY_COMMIT_SHA` was set name no commit and are
-     refused.
+     ([`../deploy-lib/README.md`](../deploy-lib/README.md#entry-point)), and
+     the change detector stops the run when it has no anchor to pass: a
+     deployments lookup that fails, or no success among the newest 20 records.
+     A stopped or refused run needs a person: find out what serves and why,
+     then deploy with a manual `workflow_dispatch`, which passes no expected
+     commit. Its success record becomes the next anchor and automatic staging
+     resumes from there. A serving version that names no commit is refused, so
+     the same manual dispatch is needed after adopting the check (versions
+     uploaded before `DEPLOY_COMMIT_SHA` was set name none) and after any
+     plain `wrangler deploy` outside the pipeline, such as a Worker's first
+     deploy or a new Durable Object class
+     ([`../README.md`](../README.md#limits)).
    - Replace the path globs with everything that should trigger a redeploy (your
      service directory, any shared i18n / config / lockfile that affects the
      bundle, and the toolkit pin or submodule path). Include the toolkit path
@@ -143,7 +148,8 @@ Most of the value of this toolkit is in the **shape of the deploy workflow** -
 knowing where the failure-only artifact upload step goes, knowing the
 post-deploy verification needs to use the Cloudflare API (because Bot Fight Mode
 blocks `curl`), knowing the change-detection logic needs to fall back to
-deploying when in doubt. None of that is hard once you've seen it written down.
+deploying when its diff is in doubt, and to stopping when it does not know what
+it is diffing against. None of that is hard once you've seen it written down.
 All of it is easy to get subtly wrong on the first try.
 
 The example is a working, reviewed-in-production reference. Treat the inline
