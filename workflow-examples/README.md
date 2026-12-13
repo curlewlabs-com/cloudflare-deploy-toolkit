@@ -33,11 +33,40 @@ Specifically:
    find the SHA of the most recent successful deployment record (the
    deployment-record steps further down the workflow create the records this
    query reads). It then `git diff`s against that SHA over a list of path globs.
-   This anchors deploys to "what's actually live on Cloudflare" - runs that
-   skipped via the change-detector, never reached deploy (CI failure, cancel),
-   or failed mid-deploy don't move the anchor. The Deployments REST API doesn't
-   filter by status, so the example walks the most recent 20 deployments
-   newest-first and takes the first whose latest status is `success`. To adapt:
+   This anchors deploys to the last deploy that succeeded - runs that skipped
+   via the change-detector, never reached deploy (CI failure, cancel), or failed
+   mid-deploy don't move the anchor. The Deployments REST API doesn't filter by
+   status, so the example walks the most recent 20 deployments newest-first and
+   takes the first whose latest status is `success`. To adapt:
+   - **Keep the serving check.** A deployment record is GitHub's account of a
+     run, not what Cloudflare serves. A dashboard rollback, or a deploy that
+     promoted and then failed, leaves a version serving that the anchor does
+     not name, and a diff against the anchor would then miss changes. So an
+     automatic deploy passes the anchor to the pipeline as
+     `--expected-serving-sha`, and every deploy sets `DEPLOY_COMMIT_SHA` so its
+     uploads name their commit. The pipeline refuses before any mutation unless
+     the serving version was uploaded from the anchor
+     ([`../deploy-lib/README.md`](../deploy-lib/README.md#entry-point)), and
+     the change detector stops the run when it has no anchor to pass. Which
+     recovery a stopped run needs depends on why it stopped:
+     - A failed read - the deployments lookup, or the pipeline refusing because
+       it could not read the serving version - says nothing about what serves.
+       Rerun once the API answers; a valid anchor may well exist, and the rerun
+       keeps the check.
+     - A confirmed mismatch (the serving version names another commit), a
+       serving version that names no commit, or no success among the newest 20
+       records needs a person: find out what serves and why, then deploy
+       `staging` with a manual `workflow_dispatch`, which passes no expected
+       commit. Dispatch it from a ref whose copy of the workflow sets
+       `DEPLOY_COMMIT_SHA`, normally the default branch; a dispatch of an older
+       ref can succeed and still upload a version that names no commit. Its
+       success record becomes the next anchor and automatic staging resumes
+       from there.
+     - The same manual dispatch is needed once after adopting the check
+       (versions uploaded before `DEPLOY_COMMIT_SHA` was set name no commit)
+       and after any plain `wrangler deploy` outside the pipeline, such as a
+       Worker's first deploy or a new Durable Object class
+       ([`../README.md`](../README.md#limits)).
    - Replace the path globs with everything that should trigger a redeploy (your
      service directory, any shared i18n / config / lockfile that affects the
      bundle, and the toolkit pin or submodule path). Include the toolkit path
@@ -128,7 +157,8 @@ Most of the value of this toolkit is in the **shape of the deploy workflow** -
 knowing where the failure-only artifact upload step goes, knowing the
 post-deploy verification needs to use the Cloudflare API (because Bot Fight Mode
 blocks `curl`), knowing the change-detection logic needs to fall back to
-deploying when in doubt. None of that is hard once you've seen it written down.
+deploying when its diff is in doubt, and to stopping when it does not know what
+it is diffing against. None of that is hard once you've seen it written down.
 All of it is easy to get subtly wrong on the first try.
 
 The example is a working, reviewed-in-production reference. Treat the inline
